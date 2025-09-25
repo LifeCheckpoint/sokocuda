@@ -1,7 +1,7 @@
 #ifndef SOKOMAP_H
 #define SOKOMAP_H
 
-constexpr short MAX_MAP_SIDELEN = 64;
+constexpr int MAX_MAP_SIDELEN = 64;
 
 using bit8 = char;
 

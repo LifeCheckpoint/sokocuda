@@ -14,6 +14,6 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(CLI11)
 
-add_executable(SokoCUDA sokomap.cpp)
+add_executable(SokoCUDA builder.cpp)
 
 target_link_libraries(SokoCUDA PRIVATE CLI11::CLI11)

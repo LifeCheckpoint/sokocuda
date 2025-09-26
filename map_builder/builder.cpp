@@ -3,9 +3,13 @@
 #include <CLI/CLI.hpp>
 #include <iostream>
 #include <string>
+#include <format>
 #include <fstream>
+#include <vector>
 
 std::vector<std::string> map_data;
+std::pair<int, int> player_position = {-1, -1};
+std::vector<std::pair<int, int>> box_positions;
 
 void loadMapFromFile(const std::string& filename) {
     std::ifstream file(filename);
@@ -26,8 +30,50 @@ void loadMapFromFile(const std::string& filename) {
         }
 
         width = std::max(width, static_cast<int>(line.length()));
+
+        for (int idx = 0; idx < line.length(); ++idx) {
+            char ch = line[idx];
+            if (ch == CH_AIR2) {
+                line.replace(idx, 1, 1, CH_AIR); // Treat '-' as air
+            } else if (ch == CH_PLAYER) {
+                if (player_position.first != -1) {
+                    std::cerr << "Multiple player positions found!" << std::endl;
+                    exit(1);
+                }
+
+                player_position = {height, idx};
+                line.replace(idx, 1, 1, CH_AIR); // Replace player with air
+
+            } else if (ch == CH_PLAYER_ON_GOAL) {
+                if (player_position.first != -1) {
+                    std::cerr << "Multiple player positions found!" << std::endl;
+                    exit(1);
+                }
+
+                player_position = {height, idx};
+                line.replace(idx, 1, 1, CH_GOAL); // Replace player on goal with goal
+                
+            } else if (ch == CH_BOX) {
+                box_positions.emplace_back(height, idx);
+                line.replace(idx, 1, 1, CH_AIR); // Replace box with air
+
+            } else if (ch == CH_BOX_ON_GOAL) {
+                box_positions.emplace_back(height, idx);
+                line.replace(idx, 1, 1, CH_GOAL); // Replace box on goal with goal
+
+            } else if (ch != CH_AIR && ch != CH_WALL && ch != CH_GOAL) {
+                std::cerr << "Invalid character '" << ch << "' in map at line " << height + 1 << ", column " << idx + 1 << std::endl;
+                exit(1);
+            }
+        }
+
         map_data.push_back(line);
         height++;
+    }
+
+    if (player_position.first == -1) {
+        std::cerr << "No player position found in the map!" << std::endl;
+        exit(1);
     }
 
     // Fill with air
@@ -36,6 +82,26 @@ void loadMapFromFile(const std::string& filename) {
     }
 
     file.close();
+}
+
+bit8** compress_map() {
+    int h = map_data.size(), w = map_data[0].size();
+    int cw = (w + 3) / 4;  // 压缩后的宽度
+    
+    // 分配内存并初始化为0
+    bit8** result = new bit8*[h];
+    for(int i = 0; i < h; i++) result[i] = new bit8[cw]();
+    
+    // 逐字符映射打包
+    for(int r = 0; r < h; r++) {
+        for(int c = 0; c < w; c++) {
+            int bits = (map_data[r][c] == CH_AIR) ? B_AIR : 
+                       (map_data[r][c] == CH_WALL) ? B_WALL : B_GOAL;
+            result[r][c / 4] |= bits << ((c % 4) * 2); // 每 4 个字符打包成一个字节
+        }
+    }
+    
+    return result;
 }
 
 int main(int argc, char* argv[]) {
@@ -64,9 +130,76 @@ int main(int argc, char* argv[]) {
     std::cout << "Disable overwrite summary file: " << (dis_overwrite_h ? "YES" : "NO") << std::endl;
 
     loadMapFromFile(filename);
-    for (const auto& line : map_data) {
-        std::cout << line << std::endl;
+
+    for (const auto& row : map_data) {
+        std::cout << row << std::endl;
     }
+    std::cout << "Player position: (" << player_position.first << ", " << player_position.second << ")" << std::endl;
+    std::cout << "Box positions: ";
+    for (const auto& pos : box_positions) {
+        std::cout << "(" << pos.first << ", " << pos.second << ") ";
+    }
+    std::cout << std::endl;
+
+    bit8** compressed_map = compress_map();
+    
+    // 准备模板数据
+    jinja2::ValuesMap templateData;
+    int mapWidth = static_cast<int>(map_data[0].size());
+    int mapHeight = static_cast<int>(map_data.size());
+    int compressedWidth = (mapWidth + 3) / 4;  // 压缩后的宽度
+    
+    templateData["F_MAP_WIDTH"] = mapWidth;
+    templateData["F_MAP_HEIGHT"] = mapHeight;
+    templateData["F_MAP_COMPRESSED_WIDTH"] = compressedWidth;
+    templateData["F_BOX_NUM"] = static_cast<int>(box_positions.size());
+    templateData["F_PLAYER_START_X"] = player_position.second;
+    templateData["F_PLAYER_START_Y"] = player_position.first;
+    
+    // 准备箱子位置数据
+    jinja2::ValuesList boxPositions;
+    for (const auto& pos : box_positions) {
+        jinja2::ValuesList position;
+        position.push_back(jinja2::Value(pos.first));   // y
+        position.push_back(jinja2::Value(pos.second));  // x
+        boxPositions.push_back(jinja2::Value(position));
+    }
+    templateData["F_BOX_POSITIONS"] = boxPositions;
+    
+    // 准备压缩后的地图数据
+    jinja2::ValuesList compressedMapData;
+    for (int r = 0; r < mapHeight; r++) {
+        jinja2::ValuesList row;
+        for (int c = 0; c < compressedWidth; c++) {
+            row.push_back(jinja2::Value(static_cast<int>(compressed_map[r][c])));
+        }
+        compressedMapData.push_back(jinja2::Value(row));
+    }
+    templateData["F_MAP_COMPRESSED_DATA"] = compressedMapData;
+    
+    // 生成mapfile.h
+    if (!dis_overwrite_h) {
+        auto& tpl = get_mapfile_template();
+        std::string result = tpl.RenderAsString(templateData).value();
+        
+        std::ofstream outFile("mapfile.h");
+        if (outFile.is_open()) {
+            outFile << result;
+            outFile.close();
+            std::cout << "Generated mapfile.h successfully!" << std::endl;
+        } else {
+            std::cerr << "Failed to create mapfile.h" << std::endl;
+            return 1;
+        }
+    } else {
+        std::cout << "Skipped overwriting mapfile.h" << std::endl;
+    }
+    
+    // 清理内存
+    for (int i = 0; i < map_data.size(); i++) {
+        delete[] compressed_map[i];
+    }
+    delete[] compressed_map;
 
     return 0;
 }

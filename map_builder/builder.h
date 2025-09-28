@@ -29,22 +29,10 @@ std::string MAPFILE_H_MODEL = R"(// This file is auto-generated.
 #ifndef MAPFILE_H
 #define MAPFILE_H
 
-#include <cuda_runtime.h>
-
-__host__ constexpr int _const_power(int base, int exp) {
-    int res = 1;
-    for (int i = 0; i < exp; ++i) res *= base;
-    return res;
-}
-
-using bit8 = unsigned char;
-
-constexpr bit8 B_AIR = 0;
-constexpr bit8 B_WALL = 1;
+#include "walker.h"
 
 constexpr int MAP_WIDTH = {{ F_MAP_WIDTH }};
 constexpr int MAP_HEIGHT = {{ F_MAP_HEIGHT }};
-constexpr int MAP_COMPRESSED_WIDTH = {{ F_MAP_COMPRESSED_WIDTH }};
 constexpr int BOX_NUM = {{ F_BOX_NUM }};
 constexpr int PLAYER_START_X = {{ F_PLAYER_START_X }};
 constexpr int PLAYER_START_Y = {{ F_PLAYER_START_Y }};
@@ -53,27 +41,33 @@ constexpr int BOX_START_Y[BOX_NUM] = { {% for pos in F_BOX_POSITIONS %}{{ pos[0]
 constexpr int GOAL_X[BOX_NUM] = { {% for pos in F_GOAL_POSITIONS %}{{ pos[1] }}{% if not loop.last %}, {% endif %}{% endfor %} };
 constexpr int GOAL_Y[BOX_NUM] = { {% for pos in F_GOAL_POSITIONS %}{{ pos[0] }}{% if not loop.last %}, {% endif %}{% endfor %} };
 
-{% if F_MULTI_BOX_PUSHING %}#define MULTI_BOX_PUSHING{% endif %}
+/*
+	三进制，用于检查可推动性的查找表 LUT
+	0x __ -> __  _# -> _#  _$ -> _$
+	1x #_ -> #_  ## -> ##  #$ -> #$
+	2x $_ -> _$  $# -> $#  $$ -> $$
+
+	共九组，每组两格
+*/
+constexpr bit8 BOX_LUT[9][2] = {
+	{}
+};
+// 放到常量内存避免共享内存的 bank conflict 等问题
 
 /*
-	用于检查可推动性的查找表 LUT
-	对于 n 个箱子，至多需要检查 n + 1 个朝向格的状态
-	为了保证 shared memory 可以存下，尽可能不要超过 8 个箱子
-	每个格子的状态可能是墙、箱子、空地，因此可用三进制 hash 表示为至多 3^(n + 1) 个查找
-	查找到的结果为一个字节，表示最大推动箱子数取值
-
-	Example.
-	设共有 5 个箱子，玩家前面的格子状态为 $$$$_$#
-	一般来讲遇到墙和空地的情况比箱子多，为了让 hash 值小的概率较大，置空 = 0，墙 = 1，箱子 = 2
-	hash = 2*3^5 + 2*3^4 + 2*3^3 + 2*3^2 + 0*3^1 + 1*3^0 = 721
-	此时对应的 LUT[721] = 0b00000100，即最大推动箱子数为 4
+    与上面的 BOX_LUT 类似，但用于判断玩家是否可移动
 */
-constexpr bit8 BOX_LUT[ _const_power(3, BOX_NUM + 1) ] = { {% for val in F_BOX_LUT %}{{ val }}{% if not loop.last %}, {% endif %}{% endfor %} };
-
-constexpr bit8 MAP[MAP_HEIGHT][MAP_COMPRESSED_WIDTH] = {
-    {% for row in F_MAP_COMPRESSED_DATA %}{ {% for cell in row %}{{ cell }}{% if not loop.last %}, {% endif %}{% endfor %} }{% if not loop.last %},{% endif %}
-    {% endfor %}
+constexpr bool PLAYER_MOVABLE_LUT[9] = {
+	true, true, true,
+	false, false, false,
+	true, false, false
 };
+
+/*
+    地图，仅有墙 1 与空气 0 两种状态
+	行主序储存
+*/
+constexpr bit1 MAP[MAP_HEIGHT * MAP_WIDTH] = { { % for num in F_MAP_BYTES %}{{ num }}{% if not loop.last %}, {% endif %}{% endfor %} } ;
 
 #endif
 )";

@@ -27,16 +27,18 @@ __device__ void random_walk_iter(
         bit8 target_y = player_pos[1] + dy;
         
         // 检查目标位置是否有箱子
-        bool has_box = false;
+        int has_box_mask = 0;
         int box_index = -1;
         #pragma unroll
         for (int i = 0; i < BOX_NUM; i++) {
-            if (boxes_pos[i * 2] == target_x && boxes_pos[i * 2 + 1] == target_y) {
-                has_box = true;
-                box_index = i;
-                break;
-            }
+            // 计算位置匹配掩码
+            int position_match = (boxes_pos[i * 2] == target_x) & (boxes_pos[i * 2 + 1] == target_y);
+            // 使用掩码运算更新结果，避免条件分支
+            has_box_mask |= position_match;
+            // 只有当找到匹配时才更新box_index，使用算术运算替代条件分支
+            box_index = box_index * (1 - position_match) + i * position_match;
         }
+        bool has_box = (has_box_mask != 0);
         
         bool wall_blocked = get_map(tex_map, target_x, target_y) == B_WALL;
         bool box_movable = has_box && get_map(tex_map, target_x + dx, target_y + dy) == B_AIR;

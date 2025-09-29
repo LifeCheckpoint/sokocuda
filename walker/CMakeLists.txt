@@ -15,6 +15,6 @@ set_target_properties(walker PROPERTIES
 )
 
 target_compile_options(walker PRIVATE
-    $<$<COMPILE_LANGUAGE:CUDA>:-O3 -lineinfo>
+    $<$<COMPILE_LANGUAGE:CUDA>:-O3 --source-in-ptx -lineinfo>
     $<$<COMPILE_LANGUAGE:CXX>:-O3>
 )

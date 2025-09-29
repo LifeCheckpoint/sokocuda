@@ -158,9 +158,9 @@ __host__ int main() {
     CUDA_CHECK(cudaCreateTextureObject(&tex_map, &resDesc_map, &texDesc_2d, NULL));
 
     // 设置参数
-    const int num_threads = 1 << 12;
+    const int num_threads = 1 << 16;
     const int epoch = 100;
-    const int step_per_epoch = 100;
+    const int step_per_epoch = 1000;
     printf("参数设置: %d 线程, %d 轮, 每轮 %d 步\n", num_threads, epoch, step_per_epoch);
     
     // 分配随机数状态内存

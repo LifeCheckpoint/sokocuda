@@ -73,10 +73,7 @@ __global__ void random_walk(
     const bit8 *start_boxes_x_g, // 箱子起始位置 X
     const bit8 *start_boxes_y_g, // 箱子起始位置 Y
 
-    bit8 *res_player_x_g, // 玩家结果位置 X
-    bit8 *res_player_y_g, // 玩家结果位置 Y
-    bit8 *res_boxes_x_g, // 箱子结果位置 X
-    bit8 *res_boxes_y_g  // 箱子结果位置 Y
+    GameState *result_states_g  // 结果游戏状态数组 (AoS模式，连续内存访问)
 ) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     
@@ -108,12 +105,15 @@ __global__ void random_walk(
         random_walk_iter(&local_state, step_per_epoch, tex_map, player_pos, boxes_pos);
 
         // 向全局内存对应位置写入游走结果
-        res_player_x_g[idx * epoch + e] = player_pos[0];
-        res_player_y_g[idx * epoch + e] = player_pos[1];
+        int result_idx = idx * epoch + e;
+        GameState current_state;
+        current_state.player_x = player_pos[0];
+        current_state.player_y = player_pos[1];
         for (int i = 0; i < BOX_NUM; ++i) {
-            res_boxes_x_g[(idx * epoch + e) * BOX_NUM + i] = boxes_pos[i * 2 + 0];
-            res_boxes_y_g[(idx * epoch + e) * BOX_NUM + i] = boxes_pos[i * 2 + 1];
+            current_state.boxes_x[i] = boxes_pos[i * 2 + 0];
+            current_state.boxes_y[i] = boxes_pos[i * 2 + 1];
         }
+        result_states_g[result_idx] = current_state;
     }
 }
 
@@ -183,12 +183,8 @@ __host__ int main() {
     CUDA_CHECK(cudaMalloc(&d_start_boxes_y, num_threads * BOX_NUM * sizeof(bit8)));
     
     // 分配结果内存
-    bit8 *d_res_player_x, *d_res_player_y;
-    bit8 *d_res_boxes_x, *d_res_boxes_y;
-    CUDA_CHECK(cudaMalloc(&d_res_player_x, num_threads * epoch * sizeof(bit8)));
-    CUDA_CHECK(cudaMalloc(&d_res_player_y, num_threads * epoch * sizeof(bit8)));
-    CUDA_CHECK(cudaMalloc(&d_res_boxes_x, num_threads * epoch * BOX_NUM * sizeof(bit8)));
-    CUDA_CHECK(cudaMalloc(&d_res_boxes_y, num_threads * epoch * BOX_NUM * sizeof(bit8)));
+    GameState *d_result_states;
+    CUDA_CHECK(cudaMalloc(&d_result_states, num_threads * epoch * sizeof(GameState)));
     
     // 初始化起始位置数据
     bit8 *h_start_player_x = new bit8[num_threads];
@@ -216,7 +212,7 @@ __host__ int main() {
     random_walk<<<grid, block>>>(
         tex_map, epoch, step_per_epoch, d_states,
         d_start_player_x, d_start_player_y, d_start_boxes_x, d_start_boxes_y,
-        d_res_player_x, d_res_player_y, d_res_boxes_x, d_res_boxes_y
+        d_result_states
     );
     CUDA_CHECK_KERNEL();
     
@@ -233,10 +229,7 @@ __host__ int main() {
     CUDA_CHECK(cudaFree(d_start_player_y));
     CUDA_CHECK(cudaFree(d_start_boxes_x));
     CUDA_CHECK(cudaFree(d_start_boxes_y));
-    CUDA_CHECK(cudaFree(d_res_player_x));
-    CUDA_CHECK(cudaFree(d_res_player_y));
-    CUDA_CHECK(cudaFree(d_res_boxes_x));
-    CUDA_CHECK(cudaFree(d_res_boxes_y));
+    CUDA_CHECK(cudaFree(d_result_states));
     
     CUDA_CHECK(cudaDestroyTextureObject(tex_map));
     CUDA_CHECK(cudaFreeArray(cuArray_map));

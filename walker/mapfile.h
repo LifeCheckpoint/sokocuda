@@ -13,6 +13,14 @@ constexpr int PLAYER_START_Y = 1;
 constexpr int BOX_START_X[BOX_NUM] = { 5, 3, 2, 1, 3 };
 constexpr int BOX_START_Y[BOX_NUM] = { 1, 3, 4, 6, 6 };
 
+// 游戏状态结构体 - AoS模式，确保内存连续访问
+struct GameState {
+    bit8 player_x;             // 玩家位置 X
+    bit8 player_y;             // 玩家位置 Y
+    bit8 boxes_x[BOX_NUM];     // 箱子位置 X
+    bit8 boxes_y[BOX_NUM];     // 箱子位置 Y
+};
+
 /*
     地图，仅有墙 1 与空气 0 两种状态
 	行主序，在 texture 中作为 2D 储存

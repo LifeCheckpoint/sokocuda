@@ -168,7 +168,7 @@ __host__ int main() {
     CUDA_CHECK(cudaMalloc(&d_states, num_threads * sizeof(curandState_t)));
     
     // 初始化随机数状态
-    dim3 block(256);
+    dim3 block(512);
     dim3 grid((num_threads + block.x - 1) / block.x);
     
     init_curand_states<<<grid, block>>>(d_states, RND_SEED, num_threads);

@@ -20,26 +20,38 @@ __device__ void random_walk_iter(
     bit8* boxes_pos // 箱子位置
 ) {
     for (int s = 0; s < step; s++) {
-        bit8 dir = curand(state) % 4;
-        bit8 dx = D_X_MAP[dir];
-        bit8 dy = D_Y_MAP[dir];
-        bit8 place_1st = get_map(tex_map, player_pos[0] + dx, player_pos[1] + dy);
-        bit8 place_2nd = get_map(tex_map, player_pos[0] + 2 * dx, player_pos[1] + 2 * dy);
-
-        bool box_movable = (place_1st == B_BOX & place_2nd == B_AIR);
-        bool player_movable = box_movable | (place_1st == B_AIR);
-
-        // 玩家坐标移动尝试
-        player_pos[0] += dx * player_movable;
-        player_pos[1] += dy * player_movable;
-
-        // 箱子坐标移动尝试
+        unsigned int dir = curand(state) % 5;
+        bit8 dx = (dir == UP || dir == DOWN) ? 0 : (dir == STAY ? 0 : (dir == LEFT ? -1 : 1));
+        bit8 dy = (dir == LEFT || dir == RIGHT) ? 0 : (dir == STAY ? 0 : (dir == UP ? -1 : 1));
+        bit8 target_x = player_pos[0] + dx;
+        bit8 target_y = player_pos[1] + dy;
+        
+        // 检查目标位置是否有箱子
+        bool has_box = false;
+        int box_index = -1;
         #pragma unroll
         for (int i = 0; i < BOX_NUM; i++) {
-            // 计算是否是目标箱子的掩码
-            bit8 is_target_box = (boxes_pos[i * 2 + 0] == player_pos[0] + dx) & (boxes_pos[i * 2 + 1] == player_pos[1] + dy);
-            boxes_pos[i * 2 + 0] += dx * (is_target_box & box_movable);
-            boxes_pos[i * 2 + 1] += dy * (is_target_box & box_movable);
+            if (boxes_pos[i * 2] == target_x && boxes_pos[i * 2 + 1] == target_y) {
+                has_box = true;
+                box_index = i;
+                break;
+            }
+        }
+        
+        bool wall_blocked = get_map(tex_map, target_x, target_y) == B_WALL;
+        bool box_movable = has_box && get_map(tex_map, target_x + dx, target_y + dy) == B_AIR;
+        bool player_movable = !wall_blocked && (!has_box || box_movable);
+
+        // 移动玩家
+        if (player_movable) {
+            player_pos[0] = target_x;
+            player_pos[1] = target_y;
+        }
+
+        // 移动箱子
+        if (box_movable && box_index >= 0) {
+            boxes_pos[box_index * 2] += dx;
+            boxes_pos[box_index * 2 + 1] += dy;
         }
     }
 }
@@ -80,6 +92,17 @@ __global__ void random_walk(
 
     // 进行随机游走
     for (int e = 0; e < epoch; e++) {
+        // For debugging
+        #ifdef DEBUGING
+        if (idx == 0 && e % 10 == 0) {
+            printf("线程 %d, 轮 %d, 玩家位置 (%d, %d), 箱子位置 ", idx, e, player_pos[0], player_pos[1]);
+            for (int i = 0; i < BOX_NUM; ++i) {
+                printf("(%d, %d) ", boxes_pos[i * 2 + 0], boxes_pos[i * 2 + 1]);
+            }
+            printf("\n");
+        }
+        #endif
+
         random_walk_iter(&local_state, step_per_epoch, tex_map, player_pos, boxes_pos);
 
         // 向全局内存对应位置写入游走结果
@@ -103,8 +126,8 @@ __global__ void init_curand_states(curandState_t *states, unsigned long long see
 __host__ int main() {
     // 创建 MAP
     cudaArray* cuArray_map;
-    cudaChannelFormatDesc channelDesc_map = cudaCreateChannelDesc<bit1>();
-    cudaMallocArray(&cuArray_map, &channelDesc_map, MAP_WIDTH, MAP_HEIGHT);
+    cudaChannelFormatDesc channelDesc_map = cudaCreateChannelDesc<unsigned char>();
+    CUDA_CHECK(cudaMallocArray(&cuArray_map, &channelDesc_map, MAP_WIDTH, MAP_HEIGHT));
 
     // 纹理描述符
     cudaTextureDesc texDesc_2d = {};
@@ -115,13 +138,13 @@ __host__ int main() {
     texDesc_2d.normalizedCoords = 0;
     
     // MAP 数据拷贝
-    bit1 map_2d[MAP_HEIGHT][MAP_WIDTH];
+    unsigned char map_2d[MAP_HEIGHT][MAP_WIDTH];
     for (int i = 0; i < MAP_HEIGHT * MAP_WIDTH; ++i) {
         int row = i / MAP_WIDTH;
         int col = i % MAP_WIDTH;
         map_2d[row][col] = MAP[i];
     }
-    cudaMemcpy2DToArray(cuArray_map, 0, 0, map_2d, MAP_WIDTH * sizeof(bit1), MAP_WIDTH * sizeof(bit1), MAP_HEIGHT, cudaMemcpyHostToDevice);
+    CUDA_CHECK(cudaMemcpy2DToArray(cuArray_map, 0, 0, map_2d, MAP_WIDTH * sizeof(unsigned char), MAP_WIDTH * sizeof(unsigned char), MAP_HEIGHT, cudaMemcpyHostToDevice));
     
     // 创建资源描述符
     cudaResourceDesc resDesc_map = {};
@@ -130,39 +153,40 @@ __host__ int main() {
     
     // 创建纹理对象
     cudaTextureObject_t tex_map = 0;
-    cudaCreateTextureObject(&tex_map, &resDesc_map, &texDesc_2d, NULL);
+    CUDA_CHECK(cudaCreateTextureObject(&tex_map, &resDesc_map, &texDesc_2d, NULL));
 
     // 设置参数
-    const int num_threads = 1024;
+    const int num_threads = 2 << 20; // 1048576
     const int epoch = 100;
-    const int step_per_epoch = 10;
+    const int step_per_epoch = 10000;
+    printf("参数设置: %d 线程, %d 轮, 每轮 %d 步\n", num_threads, epoch, step_per_epoch);
     
     // 分配随机数状态内存
     curandState_t *d_states;
-    cudaMalloc(&d_states, num_threads * sizeof(curandState_t));
+    CUDA_CHECK(cudaMalloc(&d_states, num_threads * sizeof(curandState_t)));
     
     // 初始化随机数状态
     dim3 block(256);
     dim3 grid((num_threads + block.x - 1) / block.x);
     
     init_curand_states<<<grid, block>>>(d_states, RND_SEED, num_threads);
-    cudaDeviceSynchronize();
+    CUDA_CHECK_KERNEL();
     
     // 分配起始位置内存
     bit8 *d_start_player_x, *d_start_player_y;
     bit8 *d_start_boxes_x, *d_start_boxes_y;
-    cudaMalloc(&d_start_player_x, num_threads * sizeof(bit8));
-    cudaMalloc(&d_start_player_y, num_threads * sizeof(bit8));
-    cudaMalloc(&d_start_boxes_x, num_threads * BOX_NUM * sizeof(bit8));
-    cudaMalloc(&d_start_boxes_y, num_threads * BOX_NUM * sizeof(bit8));
+    CUDA_CHECK(cudaMalloc(&d_start_player_x, num_threads * sizeof(bit8)));
+    CUDA_CHECK(cudaMalloc(&d_start_player_y, num_threads * sizeof(bit8)));
+    CUDA_CHECK(cudaMalloc(&d_start_boxes_x, num_threads * BOX_NUM * sizeof(bit8)));
+    CUDA_CHECK(cudaMalloc(&d_start_boxes_y, num_threads * BOX_NUM * sizeof(bit8)));
     
     // 分配结果内存
     bit8 *d_res_player_x, *d_res_player_y;
     bit8 *d_res_boxes_x, *d_res_boxes_y;
-    cudaMalloc(&d_res_player_x, num_threads * epoch * sizeof(bit8));
-    cudaMalloc(&d_res_player_y, num_threads * epoch * sizeof(bit8));
-    cudaMalloc(&d_res_boxes_x, num_threads * epoch * BOX_NUM * sizeof(bit8));
-    cudaMalloc(&d_res_boxes_y, num_threads * epoch * BOX_NUM * sizeof(bit8));
+    CUDA_CHECK(cudaMalloc(&d_res_player_x, num_threads * epoch * sizeof(bit8)));
+    CUDA_CHECK(cudaMalloc(&d_res_player_y, num_threads * epoch * sizeof(bit8)));
+    CUDA_CHECK(cudaMalloc(&d_res_boxes_x, num_threads * epoch * BOX_NUM * sizeof(bit8)));
+    CUDA_CHECK(cudaMalloc(&d_res_boxes_y, num_threads * epoch * BOX_NUM * sizeof(bit8)));
     
     // 初始化起始位置数据
     bit8 *h_start_player_x = new bit8[num_threads];
@@ -180,27 +204,21 @@ __host__ int main() {
     }
     
     // 拷贝起始数据到GPU
-    cudaMemcpy(d_start_player_x, h_start_player_x, num_threads * sizeof(bit8), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_start_player_y, h_start_player_y, num_threads * sizeof(bit8), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_start_boxes_x, h_start_boxes_x, num_threads * BOX_NUM * sizeof(bit8), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_start_boxes_y, h_start_boxes_y, num_threads * BOX_NUM * sizeof(bit8), cudaMemcpyHostToDevice);
+    CUDA_CHECK(cudaMemcpy(d_start_player_x, h_start_player_x, num_threads * sizeof(bit8), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_start_player_y, h_start_player_y, num_threads * sizeof(bit8), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_start_boxes_x, h_start_boxes_x, num_threads * BOX_NUM * sizeof(bit8), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_start_boxes_y, h_start_boxes_y, num_threads * BOX_NUM * sizeof(bit8), cudaMemcpyHostToDevice));
     
     // 调用随机游走核函数
+    printf("启动随机游走核函数...\n");
     random_walk<<<grid, block>>>(
         tex_map, epoch, step_per_epoch, d_states,
         d_start_player_x, d_start_player_y, d_start_boxes_x, d_start_boxes_y,
         d_res_player_x, d_res_player_y, d_res_boxes_x, d_res_boxes_y
     );
-    cudaDeviceSynchronize();
+    CUDA_CHECK_KERNEL();
     
-    // 检查CUDA错误
-    cudaError_t err = cudaGetLastError();
-    if (err != cudaSuccess) {
-        printf("CUDA kernel error: %s\n", cudaGetErrorString(err));
-    }
-    
-    printf("随机游走完成，处理了 %d 个线程，每个线程 %d 轮，每轮 %d 步\n",
-           num_threads, epoch, step_per_epoch);
+    printf("随机游走完成，处理了 %d 个线程，每个线程 %d 轮，每轮 %d 步\n", num_threads, epoch, step_per_epoch);
     
     // 清理资源
     delete[] h_start_player_x;
@@ -208,18 +226,18 @@ __host__ int main() {
     delete[] h_start_boxes_x;
     delete[] h_start_boxes_y;
     
-    cudaFree(d_states);
-    cudaFree(d_start_player_x);
-    cudaFree(d_start_player_y);
-    cudaFree(d_start_boxes_x);
-    cudaFree(d_start_boxes_y);
-    cudaFree(d_res_player_x);
-    cudaFree(d_res_player_y);
-    cudaFree(d_res_boxes_x);
-    cudaFree(d_res_boxes_y);
+    CUDA_CHECK(cudaFree(d_states));
+    CUDA_CHECK(cudaFree(d_start_player_x));
+    CUDA_CHECK(cudaFree(d_start_player_y));
+    CUDA_CHECK(cudaFree(d_start_boxes_x));
+    CUDA_CHECK(cudaFree(d_start_boxes_y));
+    CUDA_CHECK(cudaFree(d_res_player_x));
+    CUDA_CHECK(cudaFree(d_res_player_y));
+    CUDA_CHECK(cudaFree(d_res_boxes_x));
+    CUDA_CHECK(cudaFree(d_res_boxes_y));
     
-    cudaDestroyTextureObject(tex_map);
-    cudaFreeArray(cuArray_map);
-
+    CUDA_CHECK(cudaDestroyTextureObject(tex_map));
+    CUDA_CHECK(cudaFreeArray(cuArray_map));
+    
     return 0;
 }
